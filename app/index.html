@@ -131,6 +131,7 @@
   .card dd { margin:0 }
   .card a { color:var(--green) }
   .card .shop { margin-top:auto; padding-top:4px; font-weight:600 }
+  .card .by-name { font-size:12px; color:var(--muted) }
   .caution { color:var(--warn); font-size:13px }
   .tag { border:1px solid var(--line); border-radius:20px; padding:2px 9px; font-size:12px; color:#434a38 }
 
@@ -721,6 +722,9 @@ function addCard(parent, { brand, name, category, url, reason, facts, ingredient
     sources.forEach((source, index) => { addLink(cell, `자료 ${index + 1}`, source); cell.append(" "); });
   }
   addLink(card, "올리브영에서 보기 ↗", url, "shop");
+  // 판매가 끝나 올리브영 페이지가 없어졌어도, 이름으로 새 상품이나 비슷한 상품을 찾을 수 있습니다.
+  const words = encodeURIComponent(`올리브영 ${brand} ${name}`);
+  addLink(card, "페이지가 없으면 이름으로 찾기 ↗", `https://search.naver.com/search.naver?query=${words}`, "by-name");
 }
 
 $("clear").onclick = () => {
