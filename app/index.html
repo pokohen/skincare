@@ -696,7 +696,7 @@ function addCard(parent, { brand, name, category, url, reason, facts, ingredient
       if (off) add(price, "strong", ` ${off}% 할인`, "off");
     }
     if (facts.size) add(price, "span", ` ${facts.size.value}`, "muted");
-    add(price, "p", `${day(facts.price)}에 확인한 가격이에요. 지금은 다를 수 있어요.`, "muted");
+    add(price, "p", `${day(facts.price)}에 검색 결과에서 본 가격이에요. 지금은 다를 수 있어요.`, "muted");
   } else if (price_band) { // 일반 회원에게는 서버가 가격대만 보냅니다.
     add(price, "span", price_band, "price");
     if (facts.size) add(price, "span", ` ${facts.size.value}`, "muted");
@@ -704,6 +704,11 @@ function addCard(parent, { brand, name, category, url, reason, facts, ingredient
   } else add(price, "span", "가격 확인 안 됨", "muted");
   const count = facts.review_count ? ` (리뷰 ${Number(facts.review_count.value).toLocaleString("ko-KR")}개)` : "";
   add(card, "p", facts.rating ? `★ ${facts.rating.value}${count}` : "평점 확인 안 됨", facts.rating ? "" : "muted");
+  if (facts.on_sale) { // 예전에 저장한 답에는 없습니다.
+    const [year, month] = facts.on_sale.value.split("-").map(Number);
+    const seen = add(card, "p", `${year}년 ${month}월에 올리브영 판매 확인 `, "muted");
+    addLink(seen, "근거", facts.on_sale.source_url);
+  }
   add(card, "p", reason || "추천 이유가 근거와 맞는지 확인하지 못해 보여 드리지 않아요.", reason ? "reason" : "muted");
   for (const caution of cautions) add(card, "p", `⚠ ${caution}`, "caution");
 

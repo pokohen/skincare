@@ -168,7 +168,7 @@ def test_find_products_removes_duplicates_and_respects_the_limit(monkeypatch):
             {**ROW, "goods_no": "A000000000004", "name": "탄력 크림"}]
     urls = [f"https://x/?goodsNo={r['goods_no']}" for r in rows]
     answer = reply(json.dumps(rows, ensure_ascii=False), urls)
-    collect.find_products(researcher(answer, answer), per_category=2)
+    collect.find_products(researcher(answer, answer), per_category=2, year=2026)
     assert [p.name for p in load_products()] == ["수분 크림", "진정 크림"]
 
 
@@ -187,7 +187,7 @@ def test_men_products_are_counted_apart(monkeypatch):
     rows = [{**ROW, "goods_no": f"A00000000000{n}", "name": name}
             for n, name in enumerate(["진정 크림", "옴므 크림", "포맨 크림"], 1)]
     answer = reply(json.dumps(rows, ensure_ascii=False), [f"https://x/?goodsNo={r['goods_no']}" for r in rows])
-    collect.find_products(researcher(answer), per_category=1, men=True)
+    collect.find_products(researcher(answer), per_category=1, year=2026, men=True)
     assert [p.name for p in load_products()] == ["수분 크림", "옴므 크림"]
 
 
@@ -195,3 +195,60 @@ def test_new_facts_replace_old_ones():
     save_product(Product("A000000000001", "크림", "별빛", "수분 크림", {"price": Fact("12000", URL)}))
     save_facts("A000000000001", {"price": Fact("9900", URL)})
     assert load_products()[0].facts["price"].value == "9900"
+
+
+# --- 올해 판 상품만 남기기 ---
+
+PROOF = {"proof": "세일 26.11.29 ~", "date": "2026-11", "url": URL, "ended": False, "page": URL, "page_dated": True,
+         "price_url": URL, "price": 11000}
+
+
+@pytest.mark.parametrize("change", [
+    {"date": "2021-10"}, {"date": "11월"}, {"date": None}, {"proof": None}, {"url": "https://made-up.example"}, {"ended": True},
+])
+def test_product_needs_dated_proof_from_this_year(change):
+    """2021년에 판매가 끝난 상품이 검색 결과에 남아 있어 추천한 적이 있습니다."""
+    assert collect.to_on_sale({**PROOF, **change}, {URL}, 2026) is None
+
+
+def test_on_sale_keeps_only_values_with_a_real_source():
+    number, facts = collect.to_on_sale(PROOF, {URL}, 2026)
+    assert (number, facts["on_sale"].value, facts["price"].value) == ("A000000000001", "2026-11", "11000")
+    _, facts = collect.to_on_sale({**PROOF, "price_url": "https://made-up.example"}, {URL}, 2026)
+    assert "price" not in facts
+
+
+def check(row, urls=(URL,)):
+    collect.check_on_sale(researcher(reply(json.dumps(row), urls)), 2026)
+    return load_products()
+
+
+def test_old_product_is_removed_and_failed_search_is_kept():
+    save_product(Product("A000000000001", "크림", "별빛", "수분 크림", KNOWN))
+    collect.check_on_sale(researcher(reply("", stop_reason="max_tokens")), 2026)
+    assert len(load_products()) == 1
+    assert check({**PROOF, "date": None}) == []
+
+
+def test_confirmed_product_gets_the_new_number_and_loses_old_prices():
+    detail = {"features": Fact("보습", "https://a.example")}
+    save_product(Product("A000000000000", "크림", "별빛", "수분 크림", KNOWN | detail))
+    (product,) = check(PROOF)
+    assert product.goods_no == "A000000000001"
+    assert {k: f.value for k, f in product.facts.items()} == {"features": "보습", "on_sale": "2026-11", "price": "11000"}
+
+
+def test_number_is_not_taken_from_another_product():
+    save_product(Product("A000000000001", "크림", "별빛", "다른 크림", {"on_sale": Fact("2026-10", URL)}))
+    save_product(Product("A000000000000", "크림", "별빛", "수분 크림"))
+    assert [p.goods_no for p in check(PROOF)] == ["A000000000001", "A000000000000"]
+
+
+def test_ranked_names_are_saved_only_with_a_goods_number(monkeypatch):
+    monkeypatch.setattr(collect, "RANKED", ["크림"])
+    monkeypatch.setattr(collect, "WORKERS", 1)
+    names = json.dumps([{"category": "크림", "brand": "별빛", "name": n} for n in ("수분 크림", "장벽 크림")])
+    collect.find_ranked(researcher(
+        reply(names, [URL]), reply(json.dumps(PROOF), [URL]), reply(json.dumps({**PROOF, "page": None}), [URL]),
+    ), 5, 5, 2026)
+    assert [(p.goods_no, p.name) for p in load_products()] == [("A000000000001", "수분 크림")]
