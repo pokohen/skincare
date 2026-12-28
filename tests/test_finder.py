@@ -27,7 +27,7 @@ from app.users import add_admin, check_password, create_user
 
 ASK = {"kind": "recommend", "category": "크림", "concerns": ["건조"], "price_min": None,
        "price_max": 20000, "wanted": [], "excluded": [], "pregnant": False, "traits": [],
-       "men_only": False, "routine": False}
+       "men_only": False, "shop": None, "routine": False}
 
 RECOMMEND_RULES, RECOMMEND_FIVE = (finder.RECOMMEND_RULES.format(shown=n) for n in (3, 5))
 
@@ -173,6 +173,12 @@ def test_men_only_removes_the_others():
     save_product(named(5, "옴므 크림"))
     result, _ = find(FakeClaude(understand={**ASK, "men_only": True}))
     assert numbers(result) == [5] and result.cards[0]["for_men"] and "남성용만" in result.conditions
+
+
+def test_only_the_shop_the_customer_named():
+    save_product(replace(named(5, "올인원 크림"), goods_no="1000005", shop="다이소몰"))
+    result, _ = find(FakeClaude(understand={**ASK, "shop": "다이소몰"}))
+    assert [card["shop"] for card in result.cards] == ["다이소몰"] and "판매처: 다이소몰" in result.conditions
 
 
 def test_just_recommend_gives_one_of_each_basic():
@@ -590,7 +596,7 @@ def test_evaluation_checks_men_conditions_and_skips_old_versions():
     assert not evaluate.understood_right(routine, {**found, "routine": False})
     assert not evaluate.understood_right(routine, {**found, "men_only": True})
     # 예전 버전의 결과에는 men_only와 routine이 없습니다.
-    old = {key: value for key, value in ASK.items() if key not in ("men_only", "routine")}
+    old = {key: value for key, value in ASK.items() if key not in ("men_only", "shop", "routine")}
     cream = Question("건조한데 2만 원 이하 크림", Conditions(category="크림", concerns=(Concern.DRY,), price_max=20000))
     assert evaluate.understood_right(cream, old)
     assert not evaluate.card_is_right(routine, {"goods_no": item(1).goods_no}, {item(1).goods_no: item(1)})  # 크림은 기본 셋이 아님

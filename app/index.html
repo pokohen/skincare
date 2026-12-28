@@ -248,7 +248,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const EXAMPLES = ["뭐 발라야 할지 모르겠어, 그냥 추천해줘", "하나로 끝내는 올인원 추천해줘", "면도하고 나면 따가운데 뭐 발라?", "번들거리는 피부에 맞는 2만 원 이하 클렌징폼", "아침에 뭐부터 발라?"];
-const NOTE = "올리브영 공식 서비스가 아니라 공부용으로 만든 예제예요. 질문과 처리 과정은 서비스 개선을 위해 저장되고, 관리자가 아이디 없이 볼 수 있어요. '대화 지우기'를 누르면 함께 지워져요.";
+const NOTE = "올리브영이나 다이소의 공식 서비스가 아니라 공부용으로 만든 예제예요. 질문과 처리 과정은 서비스 개선을 위해 저장되고, 관리자가 아이디 없이 볼 수 있어요. '대화 지우기'를 누르면 함께 지워져요.";
 const TOO_MANY = "시도가 너무 많습니다. 1분 뒤에 다시 해 주세요.";
 const EXPIRED = "로그인이 만료되었습니다. 다시 로그인하세요.";
 const OFFLINE = "서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.";
@@ -531,7 +531,7 @@ function addMessage(chat, text, mine = false, date = new Date()) {
 }
 
 function greet(chat) {
-  const hello = addMessage(chat, "뭘 사야 할지 몰라도 괜찮아요. '그냥 추천해줘'라고만 해도 올리브영 상품에서 골라 드려요. 피부 고민이나 예산을 알려 주시면 더 잘 맞게 찾아요.");
+  const hello = addMessage(chat, "뭘 사야 할지 몰라도 괜찮아요. '그냥 추천해줘'라고만 해도 올리브영과 다이소몰 상품에서 골라 드려요. 피부 고민이나 예산을 알려 주시면 더 잘 맞게 찾아요.");
   add(hello, "p", NOTE, "muted");
   addExamples(hello);
 }
@@ -677,12 +677,12 @@ function addLink(parent, text, url, className = "") {
   return link;
 }
 
-function addCard(parent, { brand, name, category, url, reason, facts, ingredients, cautions, for_men, price_band }) {
+function addCard(parent, { brand, name, category, url, reason, facts, ingredients, cautions, for_men, price_band, shop = "올리브영" }) { // 예전에 저장한 답에는 shop이 없습니다.
   const won = (value) => `${Number(value).toLocaleString("ko-KR")}원`;
   const day = (fact) => readDate(fact.checked_at).toLocaleDateString("ko-KR", { month: "long", day: "numeric" });
   const card = add(parent, "section", "", "card");
   const title = add(card, "div");
-  add(title, "span", `${brand} · ${category} `, "muted");
+  add(title, "span", `${shop} · ${brand} · ${category} `, "muted");
   if (for_men) add(title, "span", "남성용", "badge"); // 예전에 저장한 답에는 없습니다.
   add(title, "h3", name);
 
@@ -700,13 +700,13 @@ function addCard(parent, { brand, name, category, url, reason, facts, ingredient
   } else if (price_band) { // 일반 회원에게는 서버가 가격대만 보냅니다.
     add(price, "span", price_band, "price");
     if (facts.size) add(price, "span", ` ${facts.size.value}`, "muted");
-    add(price, "p", "정확한 가격은 올리브영에서 확인하세요.", "muted");
+    add(price, "p", `정확한 가격은 ${shop}에서 확인하세요.`, "muted");
   } else add(price, "span", "가격 확인 안 됨", "muted");
   const count = facts.review_count ? ` (리뷰 ${Number(facts.review_count.value).toLocaleString("ko-KR")}개)` : "";
   add(card, "p", facts.rating ? `★ ${facts.rating.value}${count}` : "평점 확인 안 됨", facts.rating ? "" : "muted");
   if (facts.on_sale) { // 예전에 저장한 답에는 없습니다.
     const [year, month] = facts.on_sale.value.split("-").map(Number);
-    const seen = add(card, "p", `${year}년 ${month}월에 올리브영 판매 확인 `, "muted");
+    const seen = add(card, "p", `${year}년 ${month}월에 ${shop} 판매 확인 `, "muted");
     addLink(seen, "근거", facts.on_sale.source_url);
   }
   add(card, "p", reason || "추천 이유가 근거와 맞는지 확인하지 못해 보여 드리지 않아요.", reason ? "reason" : "muted");
@@ -726,9 +726,9 @@ function addCard(parent, { brand, name, category, url, reason, facts, ingredient
     const cell = add(list, "dd", `${does} (근거 ${evidence}) `);
     sources.forEach((source, index) => { addLink(cell, `자료 ${index + 1}`, source); cell.append(" "); });
   }
-  addLink(card, "올리브영에서 보기 ↗", url, "shop");
-  // 판매가 끝나 올리브영 페이지가 없어졌어도, 이름으로 새 상품이나 비슷한 상품을 찾을 수 있습니다.
-  const words = encodeURIComponent(`올리브영 ${brand} ${name}`);
+  addLink(card, `${shop}에서 보기 ↗`, url, "shop");
+  // 판매가 끝나 상품 페이지가 없어졌어도, 이름으로 새 상품이나 비슷한 상품을 찾을 수 있습니다.
+  const words = encodeURIComponent(`${shop} ${brand} ${name}`);
   addLink(card, "페이지가 없으면 이름으로 찾기 ↗", `https://search.naver.com/search.naver?query=${words}`, "by-name");
 }
 
