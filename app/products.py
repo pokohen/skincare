@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS price_checks (  -- 찾지 못했어도 남겨, 같은
 );
 """
 
+# on_sale: 올리브영에서 판 것이 확인된 가장 최근 달(2026-10). 근거의 주소와 함께 app/collect.py가 채웁니다.
 SHOP_FIELDS = ("price", "list_price", "rating", "review_count", "size")
 MEN_NAME = re.compile(r"남성|남자|옴므|포\s?맨|맨즈|(?<!\w)맨(?!\w)|\b(?:homme|men)\b", re.IGNORECASE)
 DETAIL_FIELDS = ("skin_type", "features", "ingredients", "how_to_use")
@@ -101,6 +102,24 @@ def save_facts(goods_no: str, facts: dict[str, Fact], detailed: bool = False) ->
         )
         if detailed:
             db.execute("UPDATE products SET detailed = 1 WHERE goods_no = ?", (goods_no,))
+
+
+def delete_product(goods_no: str) -> None:
+    with connect() as db:
+        for table in ("product_facts", "price_checks", "products"):
+            db.execute(f"DELETE FROM {table} WHERE goods_no = ?", (goods_no,))
+
+
+def confirm_on_sale(product: Product, goods_no: str, facts: dict[str, Fact]) -> None:
+    """최근에 판 것을 확인한 상품. 언제 것인지 모르는 예전 가격과 평점은 지우고, 상품 번호가 바뀌었으면 따라 바꿉니다."""
+    with connect() as db:
+        if db.execute("SELECT 1 FROM products WHERE goods_no = ?", (goods_no,)).fetchone():
+            goods_no = product.goods_no  # 다른 상품이 이미 쓰는 번호
+        old = [(product.goods_no, name) for name in SHOP_FIELDS]
+        db.executemany("DELETE FROM product_facts WHERE goods_no = ? AND field = ?", old)
+        for table in ("product_facts", "price_checks", "products"):
+            db.execute(f"UPDATE {table} SET goods_no = ? WHERE goods_no = ?", (goods_no, product.goods_no))
+    save_facts(goods_no, facts)
 
 
 def load_products(only_undetailed: bool = False) -> list[Product]:
