@@ -16,11 +16,12 @@ DB_PATH = os.environ.get("PRODUCTS_DB_PATH") or Path(__file__).parent.parent / "
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS products (
-    goods_no  TEXT PRIMARY KEY,  -- 올리브영 상품 번호
+    goods_no  TEXT PRIMARY KEY,  -- 판매처의 상품 번호. 올리브영은 A로 시작하고 다이소몰은 숫자라 겹치지 않습니다
     category  TEXT NOT NULL,
     brand     TEXT NOT NULL,
     name      TEXT NOT NULL,
-    detailed  INTEGER NOT NULL DEFAULT 0  -- 상세 조사를 마쳤으면 1
+    detailed  INTEGER NOT NULL DEFAULT 0,  -- 상세 조사를 마쳤으면 1
+    shop      TEXT NOT NULL DEFAULT '올리브영'
 );
 CREATE TABLE IF NOT EXISTS product_facts (
     goods_no   TEXT NOT NULL REFERENCES products (goods_no),
@@ -37,10 +38,25 @@ CREATE TABLE IF NOT EXISTS price_checks (  -- 찾지 못했어도 남겨, 같은
 );
 """
 
-# on_sale: 올리브영에서 판 것이 확인된 가장 최근 달(2026-10). 근거의 주소와 함께 app/collect.py가 채웁니다.
+# on_sale: 판매처에서 판 것이 확인된 가장 최근 달(2026-10). 근거의 주소와 함께 app/collect.py가 채웁니다.
 SHOP_FIELDS = ("price", "list_price", "rating", "review_count", "size")
 MEN_NAME = re.compile(r"남성|남자|옴므|포\s?맨|맨즈|(?<!\w)맨(?!\w)|\b(?:homme|men)\b", re.IGNORECASE)
 DETAIL_FIELDS = ("skin_type", "features", "ingredients", "how_to_use")
+
+
+@dataclass(frozen=True)
+class Shop:
+    domain: str
+    page: str  # 뒤에 상품 번호를 붙이면 상품 페이지 주소
+    number: str  # 주소에서 상품 번호를 찾는 정규식
+
+
+SHOPS = {
+    "올리브영": Shop(
+        "oliveyoung.co.kr", "https://www.oliveyoung.co.kr/store/goods/getGoodsDetail.do?goodsNo=", r"[?&]goodsNo=(A\d+)"
+    ),
+    "다이소몰": Shop("daisomall.co.kr", "https://www.daisomall.co.kr/pd/pdr/SCR_PDR_0001?pdNo=", r"[?&]pdNo=(\d+)"),
+}
 
 
 @dataclass(frozen=True)
@@ -58,10 +74,11 @@ class Product:
     brand: str
     name: str
     facts: dict[str, Fact] = field(default_factory=dict)
+    shop: str = "올리브영"
 
     @property
     def url(self) -> str:
-        return f"https://www.oliveyoung.co.kr/store/goods/getGoodsDetail.do?goodsNo={self.goods_no}"
+        return SHOPS[self.shop].page + self.goods_no
 
     @property
     def for_men(self) -> bool:
@@ -86,8 +103,8 @@ def connect() -> Iterator[sqlite3.Connection]:
 def save_product(product: Product) -> None:
     with connect() as db:
         db.execute(
-            "INSERT OR IGNORE INTO products (goods_no, category, brand, name) VALUES (?, ?, ?, ?)",
-            (product.goods_no, product.category, product.brand, product.name),
+            "INSERT OR IGNORE INTO products (goods_no, category, brand, name, shop) VALUES (?, ?, ?, ?, ?)",
+            (product.goods_no, product.category, product.brand, product.name, product.shop),
         )
     save_facts(product.goods_no, product.facts)
 
@@ -130,10 +147,10 @@ def load_products(only_undetailed: bool = False) -> list[Product]:
         ):
             facts.setdefault(goods_no, {})[name] = Fact(value, url, bool(official), checked_at)
         rows = db.execute(
-            "SELECT goods_no, category, brand, name FROM products WHERE detailed <= ? ORDER BY rowid",
+            "SELECT goods_no, category, brand, name, shop FROM products WHERE detailed <= ? ORDER BY rowid",
             (0 if only_undetailed else 1,),
         ).fetchall()
-    return [Product(*row, facts=facts.get(row[0], {})) for row in rows]
+    return [Product(*row, facts.get(row[0], {}), shop) for *row, shop in rows]
 
 
 def save_price_check(goods_no: str) -> None:

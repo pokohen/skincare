@@ -1,11 +1,11 @@
 """상품 수집 (터미널 전용). 실행: python -m app.collect --per-category 20 --budget 4
 
-올리브영에 직접 접속하지 않습니다. Claude의 웹 검색으로 공개된 검색 결과를 읽습니다.
-    1단계: 종류마다 올리브영 상품 찾기 (이름, 가격, 평점). 누구나 쓰는 상품과 남성용을 따로 찾는다
-    2단계: 상품마다 올해 올리브영에서 판 근거(날짜가 적힌 행사, 순위, 리뷰, 기사)를 찾기. 없으면 지운다
+올리브영과 다이소몰에 직접 접속하지 않습니다. Claude의 웹 검색으로 공개된 검색 결과를 읽습니다.
+    1단계: 종류마다 상품 찾기 (이름, 가격, 평점). 누구나 쓰는 상품과 남성용을 따로 찾는다
+    2단계: 상품마다 올해 그 판매처에서 판 근거(날짜가 적힌 행사, 순위, 리뷰, 기사)를 찾기. 없으면 지운다
            검색 결과에는 몇 년 전에 판매가 끝난 상품의 페이지도 남아 있기 때문이다
     3단계: 상품마다 공식 사이트에서 상세 정보 찾기 (피부 타입, 특징, 성분, 사용법)
-           가격이나 평점이 빠졌으면 올리브영에서 한 번 더 찾기
+           가격이나 평점이 빠졌으면 판매처에서 한 번 더 찾기
 요금은 .env의 ANTHROPIC_API_KEY로 나옵니다. 중간에 멈춰도 다시 실행하면 이어서 합니다.
 """
 
@@ -21,7 +21,7 @@ import anthropic
 from dotenv import load_dotenv
 
 from app.ingredients import find_ingredients
-from app.products import DETAIL_FIELDS, SHOP_FIELDS, Fact, Product
+from app.products import DETAIL_FIELDS, SHOP_FIELDS, SHOPS, Fact, Product
 from app.products import confirm_on_sale, delete_product, load_products, save_facts, save_product
 
 MODEL = "claude-haiku-5-5"
@@ -29,9 +29,8 @@ MODEL = "claude-haiku-5-5"
 INPUT_PRICE, OUTPUT_PRICE, SEARCH_PRICE = 0.10, 0.50, 0.01
 MAX_CALL_COST = 0.05  # 한 번 부를 때 넉넉히 잡은 금액. 부르기 전에 이만큼 떼어 둡니다.
 MAX_PRICE_COST = 0.02  # 가격 찾기는 검색을 한 번만 하므로 적게 듭니다(보통 0.011달러).
-SHOP = "oliveyoung.co.kr"
 WORKERS = 16
-MAKEUP = re.compile(r"(?<![a-z])(?:BB|CC)(?![a-z])|비비\s?크림|씨씨\s?크림|쿠션|파운데이션|컨실러", re.IGNORECASE)
+MAKEUP = re.compile(r"(?<![a-z])(?:BB|CC)(?![a-z])|비비\s?크림|씨씨\s?크림|쿠션|파운데이션|컨실러|커버\s?(?:크림|로션)|아이볼", re.IGNORECASE)
 SEARCH_TOOL = {
     "type": "web_search_20260318", "name": "web_search",
     # 코드로 결과를 거르는 기능을 끕니다. 켜 두면 검색이 입력 오류로 실패할 때가 있었습니다.
@@ -59,13 +58,23 @@ MEN = {
     "선크림": ["남성 선크림 포맨", "맨 선스크린", "옴므 선크림"],  # 남성용이 거의 없습니다. 세럼은 찾지 못해 뺐습니다.
 }
 
-FIND_PRODUCTS = """웹 검색으로 올리브영의 "{query}" 상품을 찾으세요. 검색은 한 번이면 충분합니다.
+# 다이소몰에서는 남성 스킨케어만 조금 모읍니다.
+DAISO = {
+    "올인원": ["남성 올인원 로션", "옴므 올인원 플루이드", "남성스킨케어 올인원 젤로션"],
+    "스킨": ["남성 스킨 토너", "포맨 토너", "애프터쉐이브 스킨"],
+    "크림": ["남성 로션", "옴므 수분 크림", "포맨 크림"],
+    "세럼": ["남성 에센스", "옴므 세럼 앰플"],
+    "클렌징": ["남성 클렌징폼", "옴므 폼클렌징", "포맨 쉐이빙 클렌징폼"],
+    "선크림": ["남성 선크림", "옴므 선크림", "포맨 선스틱"],
+}
+
+FIND_PRODUCTS = """웹 검색으로 {shop}의 "{query}" 상품을 찾으세요. 검색은 한 번이면 충분합니다.
 얼굴에 쓰는 "{category}" 종류만, 서로 다른 상품으로 10개까지 고르세요. 기획전이나 검색 페이지는 빼세요.
 행사 기간이나 순위에 {year}년이 적힌 상품을 먼저 고르고, 지난 연도의 날짜만 있는 상품은 빼세요.
 검색 결과에 실제로 적힌 값만 쓰고, 없으면 null로 두세요. 추측하지 마세요.
 price는 지금 파는 값(할인가), list_price는 할인 전 정가입니다. 어느 쪽인지 모르면 price에만 쓰세요.
 마지막에 JSON 배열 하나만 출력하세요:
-[{{"goods_no": "주소의 goodsNo 값", "brand": "", "name": "용량과 [광고 문구]를 뺀 상품명", "size": "",
+[{{"goods_no": "상품 주소에 적힌 상품 번호", "brand": "만든 브랜드. 판매처 이름은 아님", "name": "용량과 [광고 문구]를 뺀 상품명", "size": "",
 "price": 숫자, "list_price": 숫자, "rating": 숫자, "review_count": 숫자}}]"""
 
 FIND_DETAILS = """화장품 "{brand} {name}"({category})의 상세 정보를 웹 검색으로 찾으세요.
@@ -78,12 +87,12 @@ skin_type은 판매 설명에 적힌 것만 쓰고, 고객 리뷰에서 짐작�
 ingredients는 제품이 내세우는 성분과 효과가 있는 성분부터 쓰세요. 향료, 변성알코올, 자외선 차단 성분이 있으면 꼭 넣으세요.
 정제수, 용제, 점도 조절제 같은 바탕 성분은 빼고, '무첨가'라고 적힌 성분도 넣지 마세요."""
 
-FIND_PRICE = """웹 검색으로 올리브영의 "{brand} {name}"(상품 번호 {goods_no})을 한 번만 검색하세요.
+FIND_PRICE = """웹 검색으로 {shop}의 "{brand} {name}"(상품 번호 {goods_no})을 한 번만 검색하세요.
 검색 결과에 실제로 적힌 값만 쓰고, 없으면 null로 두세요. 추측하거나 다른 상품의 값을 쓰지 마세요.
 지난 연도의 행사 기간만 적힌 페이지는 예전 가격이므로 쓰지 마세요.
 price는 지금 파는 값(할인가), list_price는 할인 전 정가입니다. 어느 쪽인지 모르면 price에만 쓰세요.
 설명 없이 JSON 배열 하나만 출력하세요:
-[{{"goods_no": "주소의 goodsNo 값", "brand": "{brand}", "name": "{name}",
+[{{"goods_no": "상품 주소에 적힌 상품 번호", "brand": "{brand}", "name": "{name}",
 "price": 숫자, "list_price": 숫자, "rating": 숫자, "review_count": 숫자}}]"""
 
 
@@ -96,15 +105,16 @@ category는 다음 중 하나입니다: {categories}. 토너와 애프터셰이�
 마스크팩, 면도기, 색조, 여러 상품을 묶은 세트처럼 맞는 종류가 없으면 빼세요.
 마지막에 JSON 배열 하나만 출력하세요: [{{"category": "", "brand": "", "name": "용량과 [광고 문구]를 뺀 상품명"}}]"""
 
-FIND_ON_SALE = """화장품 "{brand} {name}"({category})을 올리브영에서 {year}년에도 팔았는지 웹 검색으로 확인하세요.
-먼저 "올리브영 {brand} {name} {year}"로 찾고, 올리브영 상품 페이지가 나오지 않았으면 한 번 더 찾으세요.
+FIND_ON_SALE = """화장품 "{brand} {name}"({category})을 {shop}에서 {year}년에도 팔았는지 웹 검색으로 확인하세요.
+먼저 "{shop} {brand} {name} {year}"로 찾고, {shop} 상품 페이지가 나오지 않았으면 한 번 더 찾으세요.
 이름이 비슷한 다른 제품과 헷갈리지 마세요. 용량이나 기획 세트만 다른 것은 같은 상품입니다.
-근거는 검색 결과에 {year}년 날짜가 실제로 적힌 것만 됩니다: 올리브영 페이지의 행사 기간("26.11.29 ~"), 올리브영 월별이나 주별 순위,
-올리브영에서 샀다는 리뷰, 올리브영 행사를 알리는 기사. 연도가 없는 날짜는 근거가 아닙니다. 짐작하지 마세요.
+근거는 검색 결과에 {year}년 날짜가 실제로 적힌 것만 됩니다: {shop} 페이지의 행사 기간("26.11.29 ~"), {shop} 월별이나 주별 순위,
+{shop}에서 샀다는 리뷰, {shop} 출시나 행사를 알리는 기사. 연도가 없는 날짜는 근거가 아닙니다. 짐작하지 마세요.
+화면에는 {year}년 날짜가 있어도 글의 내용이 지난 연도의 소식이면 근거가 아닙니다. 이 상품이 든 제품 라인 전체를 지금 판다는 기사는 근거가 됩니다.
 마지막에 JSON 하나만 출력하세요. 없는 값은 null입니다.
 {{"proof": 근거가 된 날짜와 글을 그대로, "date": "가장 최근 근거의 날짜 YYYY-MM", "url": "그 근거의 주소",
 "ended": 이 상품 자체가 단종됐다고 적혀 있으면 true. 기획 세트나 행사만 끝난 것은 false,
-"page": "이 상품의 올리브영 상품 페이지 주소. {year}년 날짜가 적힌 것을 먼저 고르세요", "page_dated": 그 페이지에 {year}년 날짜가 있으면 true,
+"page": "이 상품의 {shop} 상품 페이지 주소. {year}년 날짜가 적힌 것을 먼저 고르세요", "page_dated": 그 페이지에 {year}년 날짜가 있으면 true,
 "price_url": "가격을 읽은 주소. {year}년 날짜가 있는 곳만", "price": 지금 파는 값, "list_price": 할인 전 정가,
 "rating": 숫자, "review_count": 숫자, "size": "용량"}}"""
 
@@ -125,7 +135,7 @@ class Researcher:
         self.changed = threading.Condition()  # 위의 숫자들을 지키는 잠금
 
     def find_price(self, product: Product) -> Product | None:
-        """올리브영 검색 결과에서 이 상품의 가격과 평점을 찾습니다.
+        """판매처의 검색 결과에서 이 상품의 가격과 평점을 찾습니다.
 
         적힌 숫자를 옮기기만 하면 되므로 추론을 끄고 검색도 한 번만 합니다(약 7초 -> 2초).
         지시만으로는 검색을 건너뛸 때가 있어 tool_choice로 반드시 검색하게 합니다.
@@ -137,14 +147,14 @@ class Researcher:
             thinking={"type": "disabled"},
             output_config={"effort": "low"},
             messages=[{"role": "user", "content": FIND_PRICE.format(
-                brand=product.brand, name=product.name, goods_no=product.goods_no
+                shop=product.shop, brand=product.brand, name=product.name, goods_no=product.goods_no
             )}],
-            tools=[{**SEARCH_TOOL, "max_uses": 1, "allowed_domains": [SHOP]}],
+            tools=[{**SEARCH_TOOL, "max_uses": 1, "allowed_domains": [SHOPS[product.shop].domain]}],
             tool_choice={"type": "tool", "name": SEARCH_TOOL["name"]},
         )
         if response.stop_reason != "end_turn":
             return None
-        found = to_products(parse_json(answer_text(response)), product.category, result_urls(response.content))
+        found = to_products(parse_json(answer_text(response)), product.category, result_urls(response.content), product.shop)
         return next((p for p in found if p.goods_no == product.goods_no), None)
 
     def ask(self, prompt: str, **search_options) -> tuple[object, set[str]]:
@@ -219,14 +229,14 @@ def parse_json(text: str) -> object:
     return None
 
 
-def goods_number(url: str) -> str | None:
-    found = re.search(r"[?&]goodsNo=(A\d+)", url)
+def goods_number(url: str, shop: str = "올리브영") -> str | None:
+    found = re.search(SHOPS[shop].number, url) if SHOPS[shop].domain in url else None
     return found[1] if found else None
 
 
 def clean_name(brand: str, name: str) -> str:
     """브랜드, 용량, 기획 세트 표시를 뺀 상품 이름."""
-    name = re.sub(r"\[.*?\]|\(.*?\)", " ", name)
+    name = re.sub(r"\[.*?\]|\(.*?\)|_.*$", " ", name)  # 다이소몰은 '히카페인 올인원 150 g_아모레퍼시픽'처럼 제조사를 붙입니다.
     name = re.sub(r"\d+(?:\.\d+)?\s*(?:ml|g|매|입|개|ea)\b|\d+\s*\+\s*\d+", " ", name, flags=re.IGNORECASE)
     name = re.sub(r"더블|기획/단품|기획|세트|단품|증정|증량|한정|어워즈|본품|리필|대용량", " ", name)
     spaced = r"\s*".join(re.escape(letter) for letter in "".join(brand.split()))  # '아이디얼포맨' = '아이디얼 포맨'
@@ -246,22 +256,22 @@ def number(value: object, low: float, high: float) -> str | None:
     return f"{value:g}" if value < 1000 else str(int(value))
 
 
-def to_products(rows: object, category: str, urls: set[str]) -> list[Product]:
+def to_products(rows: object, category: str, urls: set[str], shop: str = "올리브영") -> list[Product]:
     """검색 결과에 실제로 있는 상품 번호만 받아들입니다."""
-    real = {goods_number(url) for url in urls} - {None}
+    real = {goods_number(url, shop) for url in urls} - {None}
     products = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict) or row.get("goods_no") not in real:
             continue
         if not (row.get("name") and row.get("brand")):
             continue
-        brand = str(row["brand"]).strip()
+        brand = str(row["brand"]).split("_")[0].strip()
         name = clean_name(brand, str(row["name"]))
         if not name or re.search(r"택\s*\d", name):  # '3종 중 택 1'은 어느 상품인지 정할 수 없습니다.
             continue
         if MAKEUP.search(name) or (category != "선크림" and re.search(r"선\s?(?:크림|스틱|세럼)|선스크린", name)):
             continue  # 색조이거나, 다른 종류로 잘못 찾은 선크림
-        product = Product(row["goods_no"], category, brand, name)
+        product = Product(row["goods_no"], category, brand, name, shop=shop)
         values = {
             "price": number(row.get("price"), 500, 1_000_000),
             "list_price": number(row.get("list_price"), 500, 1_000_000),
@@ -280,11 +290,12 @@ def to_facts(row: object, urls: set[str]) -> dict[str, Fact]:
     for name in DETAIL_FIELDS:
         item = row.get(name) if isinstance(row, dict) else None
         if isinstance(item, dict) and item.get("value") and item.get("url") in urls:
-            facts[name] = Fact(str(item["value"]).strip(), item["url"], item.get("official") is True)
+            sold_at = any(shop.domain in item["url"] for shop in SHOPS.values())  # 판매처는 공식 사이트가 아닙니다.
+            facts[name] = Fact(str(item["value"]).strip(), item["url"], item.get("official") is True and not sold_at)
     return facts
 
 
-def to_on_sale(row: object, urls: set[str], year: int) -> tuple[str | None, dict[str, Fact]] | None:
+def to_on_sale(row: object, urls: set[str], year: int, shop: str = "올리브영") -> tuple[str | None, dict[str, Fact]] | None:
     """(새 상품 번호, 확인한 값). 올해 판 근거가 없으면 None. 주소는 검색 결과에 실제로 나온 것만 받아들입니다."""
     if not isinstance(row, dict) or row.get("ended") or row.get("url") not in urls:
         return None
@@ -300,20 +311,27 @@ def to_on_sale(row: object, urls: set[str], year: int) -> tuple[str | None, dict
         }
         facts.update({k: Fact(v, row["price_url"]) for k, v in values.items() if v})
     page = row["page"] if row.get("page") in urls else ""
-    return goods_number(page), facts
+    return goods_number(page, shop), facts
 
 
 def check_on_sale(researcher: Researcher, year: int, limit: int | None = None) -> None:
     """올해 판 근거가 없는 상품은 지웁니다. 검색이 실패한 상품은 남겨 두고 다음 실행 때 다시 확인합니다."""
 
     def check(product: Product) -> None:
-        prompt = FIND_ON_SALE.format(brand=product.brand, name=product.name, category=product.category, year=year)
-        found = attempt(product.name, lambda: researcher.ask(prompt))
-        if not found or not found[1] or found[0] is None:
-            return
-        confirmed = to_on_sale(*found, year)
+        # 기사와 리뷰는 '다이소몰'보다 '다이소'라고 쓸 때가 많아, 못 찾으면 한 번 더 찾습니다.
+        for shop in ("다이소몰", "다이소") if product.shop == "다이소몰" else (product.shop,):
+            prompt = FIND_ON_SALE.format(shop=shop, brand=product.brand, name=product.name, category=product.category, year=year)
+            found = attempt(product.name, lambda: researcher.ask(prompt))
+            if not found or not found[1] or found[0] is None:
+                return
+            confirmed = to_on_sale(*found, year, product.shop)
+            if confirmed and product.shop == "다이소몰":
+                if goods_number(found[0]["url"], product.shop) not in (None, product.goods_no):
+                    confirmed = None  # 다른 상품의 페이지
+                    continue
+                return confirm_on_sale(product, product.goods_no, confirmed[1])
         if confirmed:
-            # 기획 세트가 바뀔 때마다 번호가 새로 생깁니다. 날짜가 적힌 페이지나 더 나중에 생긴 번호로 바꿉니다.
+            # 올리브영은 기획 세트가 바뀔 때마다 번호가 새로 생깁니다. 날짜가 적힌 페이지나 더 나중에 생긴 번호로 바꿉니다.
             page, dated = confirmed[0] or "", found[0].get("page_dated") is True
             confirm_on_sale(product, page if page and dated else max(page, product.goods_no), confirmed[1])
         else:
@@ -325,19 +343,22 @@ def check_on_sale(researcher: Researcher, year: int, limit: int | None = None) -
         list(pool.map(check, products))
 
 
-def find_products(researcher: Researcher, per_category: int, year: int, men: bool = False) -> None:
+def find_products(
+    researcher: Researcher, per_category: int, year: int, men: bool = False, shop: str = "올리브영"
+) -> None:
     """men이면 남성용이라고 적힌 상품만 세고, 그런 상품만 저장합니다."""
-    wanted = MEN if men else CATEGORIES
+    wanted = DAISO if shop == "다이소몰" else MEN if men else CATEGORIES
     saved = load_products()
     seen = {same_product_key(p.brand, p.name) for p in saved}
-    counts = {c: sum(p.category == c and (p.for_men or not men) for p in saved) for c in wanted}
+    counts = {c: sum(p.shop == shop and p.category == c and (p.for_men or not men) for p in saved) for c in wanted}
     jobs = [(c, q) for c, queries in wanted.items() if counts[c] < per_category for q in queries]
 
     def search(job):
         category, query = job
-        prompt = FIND_PRODUCTS.format(query=query, category=category, year=year)
-        found = attempt(query, lambda: researcher.ask(prompt, allowed_domains=[SHOP]))
-        return to_products(found[0], category, found[1]) if found else []
+        prompt = FIND_PRODUCTS.format(shop=shop, query=query, category=category, year=year)
+        found = attempt(query, lambda: researcher.ask(prompt, allowed_domains=[SHOPS[shop].domain]))
+        products = to_products(found[0], category, found[1], shop) if found else []
+        return sorted(products, key=lambda p: not p.for_men) if shop == "다이소몰" else products
 
     with ThreadPoolExecutor(WORKERS) as pool:
         results = list(pool.map(search, jobs))
@@ -371,7 +392,7 @@ def find_ranked(researcher: Researcher, per_category: int, men: int, year: int) 
         ]
 
     def confirm(product: Product) -> None:
-        prompt = FIND_ON_SALE.format(brand=product.brand, name=product.name, category=product.category, year=year)
+        prompt = FIND_ON_SALE.format(shop=product.shop, brand=product.brand, name=product.name, category=product.category, year=year)
         found = attempt(product.name, lambda: researcher.ask(prompt))
         confirmed = found and to_on_sale(*found, year)
         if confirmed and confirmed[0]:  # 상품 번호를 모르면 올리브영으로 연결할 수 없습니다.
@@ -379,8 +400,8 @@ def find_ranked(researcher: Researcher, per_category: int, men: int, year: int) 
 
     saved = load_products()
     seen = {same_product_key(p.brand, p.name) for p in saved}
-    room = {c: per_category - sum(p.category == c for p in saved) for c in CATEGORIES}
-    room_men = {c: men - sum(p.category == c and p.for_men for p in saved) for c in CATEGORIES}
+    room = {c: per_category - sum(p.shop == "올리브영" and p.category == c for p in saved) for c in CATEGORIES}
+    room_men = {c: men - sum(p.shop == "올리브영" and p.category == c and p.for_men for p in saved) for c in CATEGORIES}
     chosen = []
     with ThreadPoolExecutor(WORKERS) as pool:
         for product in [p for found in pool.map(names, RANKED) for p in found]:
@@ -396,7 +417,9 @@ def find_details(researcher: Researcher, limit: int | None = None) -> None:
     def research(product: Product) -> None:
         names = {"brand": product.brand, "name": product.name}
         prompt = FIND_DETAILS.format(**names, category=product.category)
-        found = attempt(product.name, lambda: researcher.ask(prompt, blocked_domains=[SHOP]))
+        # 다이소몰에서만 파는 상품은 다른 곳에 설명이 거의 없어, 판매 페이지도 봅니다.
+        blocked = {} if product.shop == "다이소몰" else {"blocked_domains": [SHOPS[product.shop].domain]}
+        found = attempt(product.name, lambda: researcher.ask(prompt, **blocked))
         if found and found[1]:  # 검색 자체가 실패했으면 다음 실행 때 다시 조사합니다.
             save_facts(product.goods_no, to_facts(*found), detailed=True)
 
@@ -441,12 +464,14 @@ def report() -> None:
     print(f"  성분 문서와 연결 {linked}  {linked / len(products):.0%}")
     for category in CATEGORIES:
         found = [p for p in products if p.category == category]
-        print(f"  {category}: {len(found)}개 (남성용 {sum(p.for_men for p in found)}개)")
+        shops = ", ".join(f"{shop} {sum(p.shop == shop for p in found)}" for shop in SHOPS)
+        print(f"  {category}: {len(found)}개 (남성용 {sum(p.for_men for p in found)}개, {shops})")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="올리브영 스킨케어 상품 수집")
-    parser.add_argument("--per-category", type=int, default=20, help="종류마다 모을 상품 수")
+    parser = argparse.ArgumentParser(description="스킨케어 상품 수집")
+    parser.add_argument("--per-category", type=int, default=20, help="올리브영에서 종류마다 모을 상품 수")
+    parser.add_argument("--daiso", type=int, default=6, help="다이소몰에서 종류마다 모을 상품 수")
     parser.add_argument("--men", type=int, default=8, help="크림, 클렌징처럼 공용인 종류마다 모을 남성용 상품 수")
     parser.add_argument("--budget", type=float, default=4.0, help="이번 실행에서 쓸 최대 금액(달러)")
     parser.add_argument("--details", type=int, help="이번에 상세 조사할 상품 수 (기본: 전부)")
@@ -464,6 +489,7 @@ def main() -> None:
             find_ranked(researcher, args.per_category, args.men, year)
             find_products(researcher, args.per_category, year)
             find_products(researcher, args.men, year, men=True)
+            find_products(researcher, args.daiso, year, shop="다이소몰")
             check_on_sale(researcher, year)
             find_details(researcher, args.details)
         print(f"쓴 돈: 약 ${researcher.spent:.2f}")

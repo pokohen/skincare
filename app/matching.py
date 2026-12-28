@@ -57,6 +57,7 @@ class Conditions:
     pregnant: bool = False
     traits: tuple[str, ...] = ()  # 톤업, 산뜻한, 비건처럼 성분도 고민도 아닌 특징
     men_only: bool = False  # 남성용이라고 적힌 상품만 원함
+    shop: str | None = None  # 올리브영이나 다이소몰에서만 찾음
     routine: bool = False  # 종류를 정하지 않고 통째로 추천해 달라고 함
 
     @property
@@ -100,6 +101,8 @@ def broken_condition(product: Product, wanted: Conditions) -> str | None:
     """
     if wanted.category and product.category != wanted.category:
         return "종류가 다름"
+    if wanted.shop and product.shop != wanted.shop:
+        return "판매처가 다름"
     if wanted.men_only and not product.for_men:
         return "남성용이라고 적혀 있지 않음"
     if price := value(product, "price"):

@@ -27,7 +27,7 @@ from app.collect import MODEL, BudgetExceeded, Researcher
 from app.guide import GUIDES, Guide
 from app.ingredients import Concern, find_ingredients
 from app.matching import CATEGORIES, Conditions, broken_condition, contains, helpful_ingredients, known_ingredients, one_of_each, rank
-from app.products import Product, load_products, needs_price_check, save_facts, save_price_check
+from app.products import SHOPS, Product, load_products, needs_price_check, save_facts, save_price_check
 from app.traces import Step
 
 MAX_RETRIES = 2
@@ -73,6 +73,7 @@ price_min은 null입니다. '더 비싼', '더 좋은'처럼 가격을 올려도
   토너와 애프터셰이브는 스킨, 앰플과 에센스는 세럼, 로션은 크림, 선스틱은 선크림입니다. 말하지 않았으면 null.
 - routine: 종류를 정하지 않고 "추천해줘", "뭐 발라야 돼?", "뭐부터 사야 해?"처럼 통째로 골라 달라고 하면 true. 종류, 성분, 특징을 말했으면 false.
 - men_only: "남성용만", "남자 전용으로"처럼 남성용 상품만 원한다고 했으면 true. 자신이 남자라고만 했으면 false입니다.
+- shop: "다이소에서", "올리브영 제품으로"처럼 파는 곳을 정했으면 {" 또는 ".join(SHOPS)}. 말하지 않았으면 null.
 - concerns: 피부 타입과 고민. 건성은 건조, 수분과 보습은 건조, 지성과 모공은 피지, 여드름과 트러블은 여드름성,
   장벽이 약하거나 무너졌으면 장벽,
   민감성과 붉은기는 민감, 탄력은 주름, 미백은 잡티, 복합성은 건조와 피지입니다.
@@ -320,6 +321,7 @@ class Finder:
             pregnant=found["pregnant"],
             traits=tuple(found["traits"]),
             men_only=found["men_only"],
+            shop=found["shop"],
             # 종류를 말했다면 그 종류만 찾습니다. Claude가 둘 다 적어도 코드가 바로잡습니다.
             routine=found["routine"] and not (found["category"] or found["wanted"] or found["traits"]),
         )
@@ -381,7 +383,7 @@ class Finder:
     # --- 에이전트 3: 정보 보충 (웹 검색) ---
 
     def refresh(self, state: State, step: Step) -> State:
-        """고른 상품 가운데 가격이 없거나 7일이 지난 것만 올리브영 검색 결과에서 다시 찾습니다."""
+        """고른 상품 가운데 가격이 없거나 7일이 지난 것만 판매처의 검색 결과에서 다시 찾습니다."""
         if not self.options.refresh:
             return {}
         old = [p.product for p in state["picks"] if needs_price_check(p.product)]
@@ -611,6 +613,7 @@ UNDERSTAND_SCHEMA = an_object(
     pregnant=FLAG,
     traits=a_list(TEXT),
     men_only=FLAG,
+    shop={"anyOf": [{"type": "string", "enum": list(SHOPS)}, {"type": "null"}]},
     routine=FLAG,
 )
 RECOMMEND_SCHEMA = an_object(picks=a_list(an_object(goods_no=TEXT, reason=TEXT, ingredients=a_list(TEXT))))
@@ -628,6 +631,8 @@ def describe(wanted: Conditions) -> list[str]:
     words = [wanted.category] if wanted.category else ["기본 세 가지"] if wanted.routine else []
     if wanted.men_only:
         words.append("남성용만")
+    if wanted.shop:
+        words.append(f"판매처: {wanted.shop}")
     words += [f"고민: {concern}" for concern in wanted.concerns]
     if wanted.price_min is not None or wanted.price_max is not None:
         low = f"{wanted.price_min:,}원" if wanted.price_min is not None else ""
@@ -675,7 +680,7 @@ def to_card(pick: Pick, conditions: Conditions) -> dict:
     cautions += [f"원하신 성분({name})은 확인되지 않았어요." for name in missing]
     return {
         "goods_no": product.goods_no, "category": product.category, "brand": product.brand,
-        "name": product.name, "url": product.url, "for_men": product.for_men,
+        "name": product.name, "url": product.url, "shop": product.shop, "for_men": product.for_men,
         "reason": pick.reason,
         "facts": {name: vars(fact) for name, fact in product.facts.items()},
         "ingredients": [
