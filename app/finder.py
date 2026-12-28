@@ -331,7 +331,7 @@ class Finder:
     # --- 검색 (코드) ---
 
     def search(self, state: State, step: Step) -> State:
-        products = [p for p in load_products() if p.goods_no not in state["rejected"]]
+        products = [p for p in load_products() if p.sold_recently and p.goods_no not in state["rejected"]]
         ranked = rank(state["question"], products, state["conditions"], self.options.use_ingredients, self.options.prefer_men)
         if state["conditions"].routine:
             ranked = one_of_each(ranked)

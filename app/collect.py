@@ -22,7 +22,7 @@ from dotenv import load_dotenv
 
 from app.ingredients import find_ingredients
 from app.products import DETAIL_FIELDS, SHOP_FIELDS, SHOPS, Fact, Product
-from app.products import confirm_on_sale, delete_product, load_products, save_facts, save_product
+from app.products import confirm_on_sale, delete_product, load_products, save_facts, save_product, shop_page
 
 MODEL = "claude-haiku-5-5"
 # 달러. 입력과 출력은 100만 토큰, 검색은 1번 기준입니다.
@@ -229,11 +229,6 @@ def parse_json(text: str) -> object:
     return None
 
 
-def goods_number(url: str, shop: str = "올리브영") -> str | None:
-    found = re.search(SHOPS[shop].number, url) if SHOPS[shop].domain in url else None
-    return found[1] if found else None
-
-
 def clean_name(brand: str, name: str) -> str:
     """브랜드, 용량, 기획 세트 표시를 뺀 상품 이름."""
     name = re.sub(r"\[.*?\]|\(.*?\)|_.*$", " ", name)  # 다이소몰은 '히카페인 올인원 150 g_아모레퍼시픽'처럼 제조사를 붙입니다.
@@ -258,7 +253,7 @@ def number(value: object, low: float, high: float) -> str | None:
 
 def to_products(rows: object, category: str, urls: set[str], shop: str = "올리브영") -> list[Product]:
     """검색 결과에 실제로 있는 상품 번호만 받아들입니다."""
-    real = {goods_number(url, shop) for url in urls} - {None}
+    real = {goods_no for url in urls for seller, goods_no in [shop_page(url)] if seller == shop and goods_no}
     products = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict) or row.get("goods_no") not in real:
@@ -290,32 +285,44 @@ def to_facts(row: object, urls: set[str]) -> dict[str, Fact]:
     for name in DETAIL_FIELDS:
         item = row.get(name) if isinstance(row, dict) else None
         if isinstance(item, dict) and item.get("value") and item.get("url") in urls:
-            sold_at = any(shop.domain in item["url"] for shop in SHOPS.values())  # 판매처는 공식 사이트가 아닙니다.
+            sold_at = shop_page(item["url"])[0] is not None  # 판매처는 공식 사이트가 아닙니다.
             facts[name] = Fact(str(item["value"]).strip(), item["url"], item.get("official") is True and not sold_at)
     return facts
 
 
-def to_on_sale(row: object, urls: set[str], year: int, shop: str = "올리브영") -> tuple[str | None, dict[str, Fact]] | None:
-    """(새 상품 번호, 확인한 값). 올해 판 근거가 없으면 None. 주소는 검색 결과에 실제로 나온 것만 받아들입니다."""
+def to_on_sale(row: object, urls: set[str], year: int, product: Product) -> tuple[str, dict[str, Fact]] | None:
+    """(상품 번호, 확인한 값). 올해 판 근거가 없으면 None. 주소는 검색 결과에 실제로 나온 것만 받아들입니다."""
     if not isinstance(row, dict) or row.get("ended") or row.get("url") not in urls:
         return None
     month = re.match(rf"{year}-(?:0[1-9]|1[0-2])", str(row.get("date")))
-    if not month or not row.get("proof"):
+    years = re.findall(r"(?<!\d)20\d\d(?!\d)", str(row.get("proof") or ""))
+    if not month or not row.get("proof") or (years and str(year) not in years):
         return None
+    shop, number_seen = shop_page(row["url"])
+    if shop not in (None, product.shop):
+        return None  # 다른 판매처에서 판 것은 근거가 아닙니다.
+    goods_no = product.goods_no
+    if product.shop == "올리브영":
+        # 기획 세트가 바뀔 때마다 번호가 새로 생깁니다. 날짜가 적힌 페이지나 더 나중에 생긴 번호로 바꿉니다.
+        page_shop, page = shop_page(row["page"]) if row.get("page") in urls else (None, None)
+        if page and page_shop == product.shop:
+            goods_no = page if row.get("page_dated") is True else max(page, goods_no)
+    elif number_seen not in (None, goods_no):
+        return None  # 다른 상품의 페이지
     facts = {"on_sale": Fact(month[0], row["url"])}
-    if row.get("price_url") in urls:
+    # 순위나 기사에 적힌 가격은 쓰지만, 다른 상품이나 다른 판매처의 상품 페이지에 적힌 가격은 쓰지 않습니다.
+    if row.get("price_url") in urls and shop_page(row["price_url"]) in ((None, None), (product.shop, None), (product.shop, goods_no)):
         values = {
             "price": number(row.get("price"), 500, 1_000_000), "list_price": number(row.get("list_price"), 500, 1_000_000),
             "rating": number(row.get("rating"), 1, 5), "review_count": number(row.get("review_count"), 1, 10_000_000),
             "size": str(row["size"]).strip() if row.get("size") else None,
         }
         facts.update({k: Fact(v, row["price_url"]) for k, v in values.items() if v})
-    page = row["page"] if row.get("page") in urls else ""
-    return goods_number(page, shop), facts
+    return goods_no, facts
 
 
 def check_on_sale(researcher: Researcher, year: int, limit: int | None = None) -> None:
-    """올해 판 근거가 없는 상품은 지웁니다. 검색이 실패한 상품은 남겨 두고 다음 실행 때 다시 확인합니다."""
+    """최근에 판 근거가 없는 상품을 확인해, 올해 판 근거를 못 찾으면 지웁니다. 검색이 실패한 상품은 남겨 두고 다음 실행 때 다시 확인합니다."""
 
     def check(product: Product) -> None:
         # 기사와 리뷰는 '다이소몰'보다 '다이소'라고 쓸 때가 많아, 못 찾으면 한 번 더 찾습니다.
@@ -324,21 +331,13 @@ def check_on_sale(researcher: Researcher, year: int, limit: int | None = None) -
             found = attempt(product.name, lambda: researcher.ask(prompt))
             if not found or not found[1] or found[0] is None:
                 return
-            confirmed = to_on_sale(*found, year, product.shop)
-            if confirmed and product.shop == "다이소몰":
-                if goods_number(found[0]["url"], product.shop) not in (None, product.goods_no):
-                    confirmed = None  # 다른 상품의 페이지
-                    continue
-                return confirm_on_sale(product, product.goods_no, confirmed[1])
-        if confirmed:
-            # 올리브영은 기획 세트가 바뀔 때마다 번호가 새로 생깁니다. 날짜가 적힌 페이지나 더 나중에 생긴 번호로 바꿉니다.
-            page, dated = confirmed[0] or "", found[0].get("page_dated") is True
-            confirm_on_sale(product, page if page and dated else max(page, product.goods_no), confirmed[1])
-        else:
-            print(f"뺌: {product.brand} {product.name}")
-            delete_product(product.goods_no)
+            confirmed = to_on_sale(*found, year, product)
+            if confirmed:
+                return confirm_on_sale(product, *confirmed)
+        print(f"뺌: {product.brand} {product.name}")
+        delete_product(product.goods_no)
 
-    products = [p for p in load_products() if "on_sale" not in p.facts][:limit]
+    products = [p for p in load_products() if not p.sold_recently][:limit]
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(check, products))
 
@@ -349,7 +348,7 @@ def find_products(
     """men이면 남성용이라고 적힌 상품만 세고, 그런 상품만 저장합니다."""
     wanted = DAISO if shop == "다이소몰" else MEN if men else CATEGORIES
     saved = load_products()
-    seen = {same_product_key(p.brand, p.name) for p in saved}
+    seen = {same_product_key(p.brand, p.name) for p in saved if p.shop == shop}  # 같은 상품을 두 곳에서 팔 수 있습니다.
     counts = {c: sum(p.shop == shop and p.category == c and (p.for_men or not men) for p in saved) for c in wanted}
     jobs = [(c, q) for c, queries in wanted.items() if counts[c] < per_category for q in queries]
 
@@ -394,12 +393,12 @@ def find_ranked(researcher: Researcher, per_category: int, men: int, year: int) 
     def confirm(product: Product) -> None:
         prompt = FIND_ON_SALE.format(shop=product.shop, brand=product.brand, name=product.name, category=product.category, year=year)
         found = attempt(product.name, lambda: researcher.ask(prompt))
-        confirmed = found and to_on_sale(*found, year)
+        confirmed = found and to_on_sale(*found, year, product)
         if confirmed and confirmed[0]:  # 상품 번호를 모르면 올리브영으로 연결할 수 없습니다.
             save_product(Product(confirmed[0], product.category, product.brand, product.name, confirmed[1]))
 
     saved = load_products()
-    seen = {same_product_key(p.brand, p.name) for p in saved}
+    seen = {same_product_key(p.brand, p.name) for p in saved if p.shop == "올리브영"}
     room = {c: per_category - sum(p.shop == "올리브영" and p.category == c for p in saved) for c in CATEGORIES}
     room_men = {c: men - sum(p.shop == "올리브영" and p.category == c and p.for_men for p in saved) for c in CATEGORIES}
     chosen = []

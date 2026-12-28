@@ -6,6 +6,7 @@ import threading
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from datetime import date
 from types import SimpleNamespace
 
 import anthropic
@@ -33,7 +34,7 @@ RECOMMEND_RULES, RECOMMEND_FIVE = (finder.RECOMMEND_RULES.format(shown=n) for n 
 
 
 def item(number, price="15000", ingredients="세라마이드, 글리세린", category="크림", **facts):
-    values = {"price": price, "ingredients": ingredients, "features": "보습 크림", **facts}
+    values = {"price": price, "ingredients": ingredients, "features": "보습 크림", "on_sale": f"{date.today():%Y-%m}", **facts}
     url = "https://shop.example/1"
     return Product(
         f"A{number:012}", category, "별빛", f"상품{number}",
@@ -179,6 +180,14 @@ def test_only_the_shop_the_customer_named():
     save_product(replace(named(5, "올인원 크림"), goods_no="1000005", shop="다이소몰"))
     result, _ = find(FakeClaude(understand={**ASK, "shop": "다이소몰"}))
     assert [card["shop"] for card in result.cards] == ["다이소몰"] and "판매처: 다이소몰" in result.conditions
+
+
+def test_product_without_recent_proof_is_not_recommended():
+    """확인이 중간에 멈추면 근거가 없거나 오래된 상품이 DB에 남습니다."""
+    save_product(item(5, on_sale=None))
+    save_product(item(6, on_sale=f"{date.today().year - 2}-12"))
+    result, _ = find(FakeClaude())
+    assert result.cards and not {5, 6} & set(numbers(result))
 
 
 def test_just_recommend_gives_one_of_each_basic():
@@ -595,6 +604,7 @@ def test_evaluation_checks_men_conditions_and_skips_old_versions():
     assert evaluate.understood_right(routine, found)
     assert not evaluate.understood_right(routine, {**found, "routine": False})
     assert not evaluate.understood_right(routine, {**found, "men_only": True})
+    assert not evaluate.understood_right(routine, {**found, "shop": "다이소몰"})
     # 예전 버전의 결과에는 men_only와 routine이 없습니다.
     old = {key: value for key, value in ASK.items() if key not in ("men_only", "shop", "routine")}
     cream = Question("건조한데 2만 원 이하 크림", Conditions(category="크림", concerns=(Concern.DRY,), price_max=20000))

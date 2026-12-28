@@ -10,7 +10,9 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 DB_PATH = os.environ.get("PRODUCTS_DB_PATH") or Path(__file__).parent.parent / "products.db"
 
@@ -48,15 +50,27 @@ DETAIL_FIELDS = ("skin_type", "features", "ingredients", "how_to_use")
 class Shop:
     domain: str
     page: str  # 뒤에 상품 번호를 붙이면 상품 페이지 주소
-    number: str  # 주소에서 상품 번호를 찾는 정규식
+    key: str  # 주소에서 상품 번호가 적힌 칸
+    number: str  # 상품 번호의 모양(정규식)
 
 
 SHOPS = {
     "올리브영": Shop(
-        "oliveyoung.co.kr", "https://www.oliveyoung.co.kr/store/goods/getGoodsDetail.do?goodsNo=", r"[?&]goodsNo=(A\d+)"
+        "oliveyoung.co.kr", "https://www.oliveyoung.co.kr/store/goods/getGoodsDetail.do?goodsNo=", "goodsNo", r"A\d+"
     ),
-    "다이소몰": Shop("daisomall.co.kr", "https://www.daisomall.co.kr/pd/pdr/SCR_PDR_0001?pdNo=", r"[?&]pdNo=(\d+)"),
+    "다이소몰": Shop("daisomall.co.kr", "https://www.daisomall.co.kr/pd/pdr/SCR_PDR_0001?pdNo=", "pdNo", r"\d+"),
 }
+
+
+def shop_page(url: str) -> tuple[str | None, str | None]:
+    """(판매처, 상품 번호). 판매처의 주소가 아니면 판매처가, 상품 페이지가 아니면 번호가 None입니다."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    for name, shop in SHOPS.items():
+        if host == shop.domain or host.endswith("." + shop.domain):
+            number = parse_qs(parts.query).get(shop.key, [""])[0]
+            return name, number if re.fullmatch(shop.number, number) else None
+    return None, None
 
 
 @dataclass(frozen=True)
@@ -79,6 +93,12 @@ class Product:
     @property
     def url(self) -> str:
         return SHOPS[self.shop].page + self.goods_no
+
+    @property
+    def sold_recently(self) -> bool:
+        """최근 1년 안에 판 근거가 있는지. 확인이 중간에 멈춘 상품은 근거 없이 남아 있을 수 있습니다."""
+        today = date.today()
+        return "on_sale" in self.facts and self.facts["on_sale"].value >= f"{today.year - 1}-{today.month:02}"
 
     @property
     def for_men(self) -> bool:
@@ -131,7 +151,8 @@ def confirm_on_sale(product: Product, goods_no: str, facts: dict[str, Fact]) -> 
     """최근에 판 것을 확인한 상품. 언제 것인지 모르는 예전 가격과 평점은 지우고, 상품 번호가 바뀌었으면 따라 바꿉니다."""
     with connect() as db:
         if db.execute("SELECT 1 FROM products WHERE goods_no = ?", (goods_no,)).fetchone():
-            goods_no = product.goods_no  # 다른 상품이 이미 쓰는 번호
+            goods_no = product.goods_no  # 다른 상품이 이미 쓰는 번호. 그 페이지에 적힌 가격도 쓰지 않습니다.
+            facts = {k: f for k, f in facts.items() if k == "on_sale" or shop_page(f.source_url)[1] in (None, goods_no)}
         old = [(product.goods_no, name) for name in SHOP_FIELDS]
         db.executemany("DELETE FROM product_facts WHERE goods_no = ? AND field = ?", old)
         for table in ("product_facts", "price_checks", "products"):

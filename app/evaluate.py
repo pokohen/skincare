@@ -174,6 +174,8 @@ def understood_right(question: Question, found: dict) -> bool:
     if found.get("kind") != "recommend":
         return False
     wanted, concerns = question.wanted, set(found["concerns"])
+    if found.get("shop") != wanted.shop:  # 예전 버전에는 이 칸이 없습니다.
+        return False
     if question.status == "no_match":
         return found["category"] == wanted.category
     same = found["category"] == wanted.category and found["pregnant"] == wanted.pregnant
