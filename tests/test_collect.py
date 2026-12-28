@@ -199,23 +199,38 @@ def test_new_facts_replace_old_ones():
 
 # --- 올해 판 상품만 남기기 ---
 
+CREAM = Product("A000000000001", "크림", "별빛", "수분 크림")
 PROOF = {"proof": "세일 26.11.29 ~", "date": "2026-11", "url": URL, "ended": False, "page": URL, "page_dated": True,
          "price_url": URL, "price": 11000}
 
 
 @pytest.mark.parametrize("change", [
-    {"date": "2021-10"}, {"date": "11월"}, {"date": None}, {"proof": None}, {"url": "https://made-up.example"}, {"ended": True},
+    {"date": "2021-10"}, {"date": "11월"}, {"date": None}, {"proof": None}, {"proof": "2024년 순위"}, {"url": "https://made-up.example"}, {"ended": True},
 ])
 def test_product_needs_dated_proof_from_this_year(change):
     """2021년에 판매가 끝난 상품이 검색 결과에 남아 있어 추천한 적이 있습니다."""
-    assert collect.to_on_sale({**PROOF, **change}, {URL}, 2026) is None
+    assert collect.to_on_sale({**PROOF, **change}, {URL}, 2026, CREAM) is None
 
 
 def test_on_sale_keeps_only_values_with_a_real_source():
-    number, facts = collect.to_on_sale(PROOF, {URL}, 2026)
+    number, facts = collect.to_on_sale(PROOF, {URL}, 2026, CREAM)
     assert (number, facts["on_sale"].value, facts["price"].value) == ("A000000000001", "2026-11", "11000")
-    _, facts = collect.to_on_sale({**PROOF, "price_url": "https://made-up.example"}, {URL}, 2026)
+    _, facts = collect.to_on_sale({**PROOF, "price_url": "https://made-up.example"}, {URL}, 2026, CREAM)
     assert "price" not in facts
+
+
+def test_price_from_another_product_page_is_not_used():
+    """다른 상품의 가격이 저장된 적이 있습니다. 순위나 기사에 적힌 가격은 씁니다."""
+    other, ranking = URL.replace("0001&", "0009&"), "https://ranking.example/2026/11"
+    urls = {URL, other, ranking, DAISO_URL}
+    prices = [collect.to_on_sale({**PROOF, "price_url": u}, urls, 2026, CREAM)[1].get("price") for u in (other, DAISO_URL, ranking)]
+    assert prices[:2] == [None, None] and prices[2].value == "11000"
+
+
+def test_proof_from_another_shop_is_not_used():
+    daiso = Product("1000001", "크림", "별빛", "수분 크림", shop="다이소몰")
+    assert collect.to_on_sale(PROOF, {URL}, 2026, daiso) is None
+    assert collect.to_on_sale({**PROOF, "url": DAISO_URL}, {URL, DAISO_URL}, 2026, CREAM) is None
 
 
 def check(row, urls=(URL,)):
@@ -241,7 +256,9 @@ def test_confirmed_product_gets_the_new_number_and_loses_old_prices():
 def test_number_is_not_taken_from_another_product():
     save_product(Product("A000000000001", "크림", "별빛", "다른 크림", {"on_sale": Fact("2026-10", URL)}))
     save_product(Product("A000000000000", "크림", "별빛", "수분 크림"))
-    assert [p.goods_no for p in check(PROOF)] == ["A000000000001", "A000000000000"]
+    found = check(PROOF)
+    assert [p.goods_no for p in found] == ["A000000000001", "A000000000000"]
+    assert "price" not in found[1].facts  # 다른 상품의 페이지에 적힌 가격
 
 
 def test_ranked_names_are_saved_only_with_a_goods_number(monkeypatch):
@@ -275,6 +292,16 @@ def test_daiso_product_is_saved_with_its_shop(monkeypatch):
 def test_number_must_come_from_the_same_shop():
     assert to_products([DAISO_ROW], "올인원", {DAISO_URL}) == []
     assert to_products([DAISO_ROW], "올인원", {"https://fake.example/?pdNo=1000001"}, "다이소몰") == []
+    for url in ("https://fake.example/daisomall.co.kr?pdNo=1000001", "https://daisomall.co.kr.fake.example/?pdNo=1000001",
+                "https://www.daisomall.co.kr/?pdNo=1000001abc"):
+        assert to_products([DAISO_ROW], "올인원", {url}, "다이소몰") == []
+
+
+def test_same_product_can_be_sold_by_both_shops(monkeypatch):
+    monkeypatch.setattr(collect, "DAISO", {"올인원": ["가"]})
+    save_product(Product("A000000000001", "올인원", "별빛", "옴므 올인원"))
+    collect.find_products(researcher(reply(json.dumps([DAISO_ROW]), [DAISO_URL])), 1, 2026, shop="다이소몰")
+    assert [p.shop for p in load_products()] == ["올리브영", "다이소몰"]
 
 
 def test_daiso_product_keeps_its_number_when_confirmed():
